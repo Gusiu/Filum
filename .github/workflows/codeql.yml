@@ -5,7 +5,7 @@ name: CodeQL
 # a weekly run applies the queries of newer CodeQL releases to code that has not changed.
 on:
   push:
-    branches: [maister]
+    branches: [master]
   pull_request:
   schedule:
     - cron: '27 3 * * 1'

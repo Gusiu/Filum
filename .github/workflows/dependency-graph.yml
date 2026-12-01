@@ -2,10 +2,10 @@ name: Dependency graph
 
 # GitHub reads the server's NuGet packages from the project files but cannot see the
 # Android client's Gradle dependencies. Without them Dependabot would raise no alert for
-# OkHttp, Room or anything else the phone runs, so every push to maister submits them.
+# OkHttp, Room or anything else the phone runs, so every push to master submits them.
 on:
   push:
-    branches: [maister]
+    branches: [master]
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
   gradle:
     name: Submit Gradle dependencies
     runs-on: ubuntu-latest
-    # The submission API needs write access. This workflow runs only on pushes to maister,
+    # The submission API needs write access. This workflow runs only on pushes to master,
     # never on a pull request, so no outside change runs with that permission.
     permissions:
       contents: write
