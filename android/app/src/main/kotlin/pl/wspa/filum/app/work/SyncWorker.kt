@@ -10,11 +10,16 @@ import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import pl.wspa.filum.app.CycleResult
 import pl.wspa.filum.app.FilumApplication
+import pl.wspa.filum.app.ui.formatBytes
 import pl.wspa.filum.data.BudgetTracker
 import pl.wspa.filum.data.LogLevel
 import pl.wspa.filum.data.LogEventEntity
+import pl.wspa.filum.data.SyncSessionEntity
 import pl.wspa.filum.protocol.ManifestRequest
 import pl.wspa.filum.sync.Deadline
 
@@ -48,17 +53,24 @@ class SyncWorker(
         val startedAt = System.currentTimeMillis()
         val deadlineAt = startedAt + remaining * 1000
 
-        setForeground(foregroundInfo("Looking for the server…"))
+        setForeground(foregroundInfo(LOOKING_FOR_SERVER))
 
         // Without the lock, Wi-Fi power saving can cut throughput several times over,
         // and the budget then drains on waiting rather than on transferring.
         val wifiLock = acquireWifiLock()
 
         return try {
-            val result = container.syncRunner.runOnce(
-                mode = if (isFullReconciliation()) ManifestRequest.MODE_FULL else ManifestRequest.MODE_DELTA,
-                deadline = Deadline { System.currentTimeMillis() >= deadlineAt },
-            )
+            val result = coroutineScope {
+                val progress = launch { followProgress(startedAt) }
+                try {
+                    container.syncRunner.runOnce(
+                        mode = if (isFullReconciliation()) ManifestRequest.MODE_FULL else ManifestRequest.MODE_DELTA,
+                        deadline = Deadline { System.currentTimeMillis() >= deadlineAt },
+                    )
+                } finally {
+                    progress.cancel()
+                }
+            }
             interpret(result)
         } catch (e: Exception) {
             Log.w(TAG, "The cycle ended in an exception", e)
@@ -106,6 +118,28 @@ class SyncWorker(
         container.database.log().trim()
     }
 
+    /**
+     * Keeps the notification in step with the cycle until cancelled. The progress is read from
+     * the database, where the cycle records it anyway, so the sync engine needs no hook for it.
+     */
+    private suspend fun followProgress(runStartedAt: Long) {
+        var shown = LOOKING_FOR_SERVER
+        while (true) {
+            delay(PROGRESS_INTERVAL_MILLIS)
+            val files = container.database.files()
+            val text = progressText(
+                session = container.database.sessions().latest(),
+                runStartedAt = runStartedAt,
+                waitingFiles = files.countWaiting(),
+                remainingBytes = files.remainingBytes(),
+            )
+            if (text != shown) {
+                setForeground(foregroundInfo(text))
+                shown = text
+            }
+        }
+    }
+
     private fun foregroundInfo(text: String): ForegroundInfo {
         ensureChannel()
 
@@ -138,7 +172,35 @@ class SyncWorker(
         private const val WIFI_LOCK_TAG = "filum:sync"
         private const val VOLUME = "external_primary"
 
+        /** How often the notification is brought up to date with the cycle's progress. */
+        private const val PROGRESS_INTERVAL_MILLIS = 2_000L
+
         /** How often we do a full reconciliation instead of an increment. */
         private const val FULL_SCAN_INTERVAL_MILLIS = 7L * 24 * 60 * 60 * 1000
+    }
+}
+
+private const val LOOKING_FOR_SERVER = "Looking for the server…"
+
+/**
+ * The notification text for a cycle that started at [runStartedAt], from what the database shows
+ * of it. The runner opens a session once a route to the server has answered and closes it when
+ * the transfers end; the queue holds what is still to be sent.
+ */
+internal fun progressText(
+    session: SyncSessionEntity?,
+    runStartedAt: Long,
+    waitingFiles: Int,
+    remainingBytes: Long,
+): String = when {
+    // A session that started before this run belongs to an earlier cycle.
+    session == null || session.startedAt < runStartedAt -> LOOKING_FOR_SERVER
+    session.endedAt != null -> "Finishing…"
+    waitingFiles == 0 -> "Comparing files with the server…"
+    // Files enter the queue while the manifest is being agreed, before any is sent, so the
+    // text counts what is queued rather than claiming it is being sent.
+    else -> {
+        val noun = if (waitingFiles == 1) "file" else "files"
+        "$waitingFiles $noun queued, ${formatBytes(remainingBytes)} to send"
     }
 }
