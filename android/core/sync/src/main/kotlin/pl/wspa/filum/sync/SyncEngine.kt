@@ -56,11 +56,18 @@ class SyncEngine(
      */
     private val deferred: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /**
+     * [onManifestAgreed] runs once every scanned file is in the queue and agreed with the
+     * server - not when the cycle stops before that. Only then may the caller record the scan
+     * as done: the next incremental scan lists only what changed after it, so a file it never
+     * queued would wait for the next full scan.
+     */
     suspend fun run(
         sessionId: String,
         mode: String,
         files: Sequence<ScannedFile>,
         deadline: Deadline,
+        onManifestAgreed: suspend () -> Unit = {},
     ): SyncOutcome {
         filesSent.set(0)
         bytesSent.set(0)
@@ -73,6 +80,7 @@ class SyncEngine(
         warnOfMassChange()
         if (reconciled != null) return reconciled
 
+        onManifestAgreed()
         return upload(deadline)
     }
 
@@ -122,8 +130,9 @@ class SyncEngine(
         while (batches.hasNext()) {
             // Agreeing a hundred thousand files takes fifty requests, so the deadline is
             // checked before each - the first included, so that a stop asked for while the
-            // server was being found takes effect at once. The queue is already partly
-            // written, so the next cycle picks the work up from this point.
+            // server was being found takes effect at once. The batches agreed so far are in
+            // the queue, and the scan is not recorded as done, so the next cycle scans the
+            // same files again and queues the rest.
             if (deadline.reached()) {
                 val reason = deadline.reason()
                 journal.record(

@@ -66,8 +66,9 @@ class SyncEngineTest {
         files: List<ScannedFile>,
         deadline: Deadline = noDeadline,
         config: SyncConfig = SyncConfig(),
+        onManifestAgreed: suspend () -> Unit = {},
     ): SyncOutcome = engine(config.copy(smallFileThreshold = 0))
-        .run("session-1", ManifestRequest.MODE_DELTA, files.asSequence(), deadline)
+        .run("session-1", ManifestRequest.MODE_DELTA, files.asSequence(), deadline, onManifestAgreed)
 
     // --- the basic path ---
 
@@ -581,6 +582,80 @@ class SyncEngineTest {
         assertEquals(InterruptReason.STOPPED, assertInstanceOf(SyncOutcome.Interrupted::class.java, outcome).reason)
         assertEquals(1, chunks)
         assertTrue(message("deadline_upload").startsWith("You asked to stop"))
+    }
+
+    // --- recording the scan as done ---
+
+    @Test
+    fun `the manifest counts as agreed once its last batch is`(@TempDir dir: Path) = runTest {
+        setUp()
+        val files = (1..5).map { file(dir, "file$it.txt", "x") }
+        val batchesSent = mutableListOf<Int>()
+
+        run(files, config = SyncConfig(manifestBatch = 2), onManifestAgreed = { batchesSent += transport.requests.size })
+
+        assertEquals(listOf(3), batchesSent, "once, after the third and last batch")
+    }
+
+    @Test
+    fun `an empty scan counts as agreed`() = runTest {
+        setUp()
+        var agreed = 0
+
+        run(emptyList(), onManifestAgreed = { agreed++ })
+
+        assertEquals(1, agreed)
+    }
+
+    @Test
+    fun `a manifest cut short by the deadline does not count as agreed`(@TempDir dir: Path) = runTest {
+        // Recorded as done, the scan would not be repeated, and the next incremental scan
+        // would start after the files of the batches that never reached the queue.
+        setUp()
+        val files = (1..5).map { file(dir, "file$it.txt", "x") }
+        var agreed = 0
+
+        run(
+            files,
+            deadline = Deadline { transport.requests.size >= 1 },
+            config = SyncConfig(manifestBatch = 2),
+            onManifestAgreed = { agreed++ },
+        )
+
+        assertEquals(0, agreed)
+    }
+
+    @Test
+    fun `a manifest the server stopped answering does not count as agreed`(@TempDir dir: Path) = runTest {
+        setUp()
+        val files = (1..5).map { file(dir, "file$it.txt", "x") }
+        val answer = transport.manifestResponder
+        transport.manifestResponder = { request ->
+            if (request.batch == 0) answer(request) else ApiResult.Unreachable(java.io.IOException("no route"))
+        }
+        var agreed = 0
+
+        run(files, config = SyncConfig(manifestBatch = 2), onManifestAgreed = { agreed++ })
+
+        assertEquals(0, agreed)
+    }
+
+    @Test
+    fun `a deadline reached after the last batch still counts the manifest as agreed`(@TempDir dir: Path) = runTest {
+        // Every file is in the queue by then; scanning them again would only repeat the work.
+        setUp()
+        val files = (1..5).map { file(dir, "file$it.txt", "x") }
+        var agreed = 0
+
+        val outcome = run(
+            files,
+            deadline = Deadline { transport.requests.size >= 3 },
+            config = SyncConfig(manifestBatch = 2),
+            onManifestAgreed = { agreed++ },
+        )
+
+        assertEquals(1, agreed)
+        assertInstanceOf(SyncOutcome.Interrupted::class.java, outcome)
     }
 
     @Test

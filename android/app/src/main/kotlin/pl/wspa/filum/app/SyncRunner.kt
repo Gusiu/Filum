@@ -133,14 +133,17 @@ class SyncRunner(private val container: AppContainer) {
 
         // A measurement walks its own directory and leaves the scan state of the shared
         // storage alone, so the next real cycle neither skips nor repeats anything.
-        val (files, usedDelta) = if (override != null) {
-            FilesystemScanner(override.root).walk() to false
+        val scan = if (override != null) {
+            Scan(FilesystemScanner(override.root).walk(), usedDelta = false, state = null)
         } else {
             collectFiles(mode)
         }
-        val outcome = engine.run(sessionId, if (usedDelta) mode else ManifestRequest.MODE_FULL, files, deadline)
+        val outcome = engine.run(
+            sessionId, if (scan.usedDelta) mode else ManifestRequest.MODE_FULL, scan.files, deadline,
+            onManifestAgreed = { scan.state?.let { container.database.scanState().save(it) } },
+        )
 
-        finishSession(sessionId, outcome, usedDelta)
+        finishSession(sessionId, outcome, scan.usedDelta)
 
         // The ledger is held up to the head this phone witnessed last (§9.5) - after a cycle
         // that completed. One cut short by the network would only add a failed check to the
@@ -220,8 +223,13 @@ class SyncRunner(private val container: AppContainer) {
 
     // --- scan ---
 
-    /** Returns the files and whether the fast path could be used. */
-    private suspend fun collectFiles(mode: String): Pair<Sequence<ScannedFile>, Boolean> {
+    /**
+     * The files of one cycle, whether the fast path could be used, and the scan state to record
+     * once the manifest is agreed - none for a measurement, which leaves the scan state alone.
+     */
+    private class Scan(val files: Sequence<ScannedFile>, val usedDelta: Boolean, val state: ScanStateEntity?)
+
+    private suspend fun collectFiles(mode: String): Scan {
         val exclusions = ExclusionRules(
             userPrefixes = container.database.exclusions().active().map { it.pathPrefix }
         )
@@ -232,10 +240,10 @@ class SyncRunner(private val container: AppContainer) {
             val changed = media.changedSince(scanState.lastGeneration)
 
             if (changed != null) {
-                container.database.scanState().save(
-                    scanState.copy(lastGeneration = media.currentGeneration())
+                return Scan(
+                    changed.asSequence(), usedDelta = true,
+                    state = scanState.copy(lastGeneration = media.currentGeneration()),
                 )
-                return changed.asSequence() to true
             }
             // null means the counter went backwards, i.e. the MediaStore index was rebuilt -
             // the delta would be partial, so we drop to a full tree walk.
@@ -244,11 +252,10 @@ class SyncRunner(private val container: AppContainer) {
         val root = File(pl.wspa.filum.scan.Environment.externalStorageRootPath())
         val generation = runCatching { MediaStoreScanner(container.context).currentGeneration() }.getOrDefault(0)
 
-        container.database.scanState().save(
-            ScanStateEntity(VOLUME, generation, lastFullScanAt = System.currentTimeMillis())
+        return Scan(
+            FilesystemScanner(root, exclusions).walk(), usedDelta = false,
+            state = ScanStateEntity(VOLUME, generation, lastFullScanAt = System.currentTimeMillis()),
         )
-
-        return FilesystemScanner(root, exclusions).walk() to false
     }
 
     private suspend fun finishSession(sessionId: String, outcome: SyncOutcome, usedDelta: Boolean) {
