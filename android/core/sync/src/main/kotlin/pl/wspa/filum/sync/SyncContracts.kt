@@ -96,10 +96,15 @@ interface SyncJournal {
  * Whether there is still permission to work.
  *
  * One call instead of passing the budget, the network and the charging state separately -
- * the engine need not know **why** it should stop, only that it should stop cleanly.
+ * the engine need not know **why** it should stop, only that it should stop cleanly. It hands
+ * [reason] on to the outcome and the journal, because what follows depends on it: a spent
+ * budget waits for the next window, while a cycle the person stopped is not retried.
  */
 fun interface Deadline {
     fun reached(): Boolean
+
+    /** Why [reached] said to stop; asked only after it did. */
+    fun reason(): InterruptReason = InterruptReason.BUDGET
 }
 
 data class SyncConfig(
@@ -181,6 +186,9 @@ enum class InterruptReason {
 
     /** A dropped connection. Worth another try once the network returns. */
     CONNECTION,
+
+    /** The person stopped the cycle. The queue waits for the next one; nothing is retried. */
+    STOPPED,
 }
 
 sealed interface SyncOutcome {

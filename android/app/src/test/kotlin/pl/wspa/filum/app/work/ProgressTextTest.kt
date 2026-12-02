@@ -23,7 +23,7 @@ class ProgressTextTest {
     fun `without a session the worker is still looking for the server, whatever the queue holds`() {
         assertEquals(
             "Looking for the server…",
-            progressText(session = null, runStartedAt = runStartedAt, waitingFiles = 3, remainingBytes = 512),
+            progressText(session = null, runStartedAt = runStartedAt, waitingFiles = 3, remainingBytes = 512, stopRequested = false),
         )
     }
 
@@ -33,7 +33,7 @@ class ProgressTextTest {
 
         assertEquals(
             "Looking for the server…",
-            progressText(session = earlier, runStartedAt = runStartedAt, waitingFiles = 3, remainingBytes = 512),
+            progressText(session = earlier, runStartedAt = runStartedAt, waitingFiles = 3, remainingBytes = 512, stopRequested = false),
         )
     }
 
@@ -41,7 +41,7 @@ class ProgressTextTest {
     fun `with the server reached and nothing queued the files are being compared`() {
         assertEquals(
             "Comparing files with the server…",
-            progressText(session = session(), runStartedAt = runStartedAt, waitingFiles = 0, remainingBytes = 0),
+            progressText(session = session(), runStartedAt = runStartedAt, waitingFiles = 0, remainingBytes = 0, stopRequested = false),
         )
     }
 
@@ -49,7 +49,7 @@ class ProgressTextTest {
     fun `queued files show their count and the bytes still to send`() {
         assertEquals(
             "3 files queued, 512 B to send",
-            progressText(session = session(), runStartedAt = runStartedAt, waitingFiles = 3, remainingBytes = 512),
+            progressText(session = session(), runStartedAt = runStartedAt, waitingFiles = 3, remainingBytes = 512, stopRequested = false),
         )
     }
 
@@ -57,7 +57,7 @@ class ProgressTextTest {
     fun `a single queued file is named in the singular`() {
         assertEquals(
             "1 file queued, 512 B to send",
-            progressText(session = session(), runStartedAt = runStartedAt, waitingFiles = 1, remainingBytes = 512),
+            progressText(session = session(), runStartedAt = runStartedAt, waitingFiles = 1, remainingBytes = 512, stopRequested = false),
         )
     }
 
@@ -70,7 +70,18 @@ class ProgressTextTest {
                 runStartedAt = runStartedAt,
                 waitingFiles = 2,
                 remainingBytes = 512,
+                stopRequested = false,
             ),
         )
+    }
+
+    @Test
+    fun `once the person asks to stop the cycle is stopping, whatever stage it is at`() {
+        for (session in listOf(null, session(), session(endedAt = runStartedAt + 9_000))) {
+            assertEquals(
+                "Stopping…",
+                progressText(session = session, runStartedAt = runStartedAt, waitingFiles = 3, remainingBytes = 512, stopRequested = true),
+            )
+        }
     }
 }

@@ -178,6 +178,14 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     /**
+     * Asks the running cycle to stop. It ends at a point of its choosing, as when the budget runs
+     * out: transfers under way finish and the rest waits in the queue for the next cycle.
+     */
+    fun stopSync() {
+        container.cycleStop.request()
+    }
+
+    /**
      * Checks a sample of files (§5.5). Only on the user's request: the server hashes its own
      * copies while doing it, so the operation is expensive on both sides.
      */
@@ -347,6 +355,9 @@ fun describe(session: SyncSessionEntity?): String = when {
 
     session.result?.startsWith("completed") == true ->
         "Last run: ${session.filesDone} files, ${formatBytes(session.bytesSent)}."
+
+    session.result?.startsWith("interrupted:stopped") == true ->
+        "Stopped after ${session.filesDone} files, ${formatBytes(session.bytesSent)}."
 
     session.result?.startsWith("interrupted") == true ->
         "Interrupted after ${session.filesDone} files, ${formatBytes(session.bytesSent)}."

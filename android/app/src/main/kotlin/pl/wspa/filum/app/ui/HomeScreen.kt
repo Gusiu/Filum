@@ -42,6 +42,7 @@ fun HomeScreen(
     state: UiState,
     activity: SyncActivity,
     onSyncNow: () -> Unit,
+    onStop: () -> Unit,
     onVerify: () -> Unit,
     onMassChangeSeen: () -> Unit,
     onScheduleChange: (Schedule) -> Unit,
@@ -109,6 +110,21 @@ fun HomeScreen(
                 Text("  Working…")
             } else {
                 Text("Sync now")
+            }
+        }
+
+        if (running) {
+            // Forgotten when the cycle ends, so the next one starts with the button enabled.
+            var stopping by remember { mutableStateOf(false) }
+            OutlinedButton(
+                onClick = {
+                    stopping = true
+                    onStop()
+                },
+                enabled = !stopping,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (stopping) "Stopping…" else "Stop")
             }
         }
 

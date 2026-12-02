@@ -505,6 +505,85 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `the manifest stops at the batch the deadline falls on`(@TempDir dir: Path) = runTest {
+        setUp()
+        val files = (1..5).map { file(dir, "file$it.txt", "x") }
+
+        val outcome = run(files, deadline = Deadline { transport.requests.size >= 1 }, config = SyncConfig(manifestBatch = 2))
+
+        assertEquals(InterruptReason.BUDGET, assertInstanceOf(SyncOutcome.Interrupted::class.java, outcome).reason)
+        assertEquals(1, transport.requests.size)
+        assertEquals("Budget exhausted while agreeing the manifest; batches agreed: 1.", message("deadline_manifest"))
+    }
+
+    // --- a stop the person asked for ---
+
+    /** The deadline of a cycle the person stops once [asked] says so. */
+    private fun stopWhen(asked: () -> Boolean) = object : Deadline {
+        override fun reached() = asked()
+        override fun reason() = InterruptReason.STOPPED
+    }
+
+    private fun message(code: String) = journal.entries.single { it.code == code }.message
+
+    @Test
+    fun `a stop asked for before the manifest sends nothing at all`(@TempDir dir: Path) = runTest {
+        // The person may press it while the server is still being found; agreeing a batch of
+        // two thousand files first would only delay the stop.
+        setUp()
+        val a = file(dir, "a.txt", "x")
+
+        val outcome = run(listOf(a), deadline = stopWhen { true })
+
+        assertEquals(InterruptReason.STOPPED, assertInstanceOf(SyncOutcome.Interrupted::class.java, outcome).reason)
+        assertEquals(0, transport.requests.size)
+        assertEquals("You asked to stop while agreeing the manifest; batches agreed: 0.", message("deadline_manifest"))
+    }
+
+    @Test
+    fun `a stop asked for once the manifest is agreed sends no file`(@TempDir dir: Path) = runTest {
+        setUp()
+        val a = file(dir, "a.txt", "x")
+
+        val outcome = run(listOf(a), deadline = stopWhen { transport.requests.isNotEmpty() })
+
+        assertEquals(InterruptReason.STOPPED, assertInstanceOf(SyncOutcome.Interrupted::class.java, outcome).reason)
+        assertTrue(transport.putCalls.isEmpty())
+        assertEquals(1, queue.pendingCount(), "the file waits for the next cycle")
+        assertEquals("You asked to stop; stopping cleanly after 0 files (0 B).", message("deadline_upload"))
+    }
+
+    @Test
+    fun `a stop asked for mid-queue keeps what was sent and its own reason`(@TempDir dir: Path) = runTest {
+        setUp()
+        val files = (1..5).map { file(dir, "file$it.txt", "content$it") }
+        var sent = 0
+        transport.putInterceptor = { _, _, _ -> sent++; null }
+
+        val outcome = run(files, deadline = stopWhen { sent >= 2 })
+
+        val interrupted = assertInstanceOf(SyncOutcome.Interrupted::class.java, outcome)
+        assertEquals(InterruptReason.STOPPED, interrupted.reason)
+        assertEquals(2, interrupted.filesSent)
+        assertEquals(3, queue.pendingCount())
+        assertTrue(message("deadline_upload").startsWith("You asked to stop"))
+    }
+
+    @Test
+    fun `a stop asked for mid-file keeps its own reason`(@TempDir dir: Path) = runTest {
+        setUp()
+        val big = file(dir, "video.mp4", "0123456789")
+        var chunks = 0
+        transport.putInterceptor = { _, _, _ -> chunks++; null }
+
+        val outcome = run(listOf(big), deadline = stopWhen { chunks >= 1 }, config = SyncConfig(chunkBytes = 4))
+
+        assertEquals(InterruptReason.STOPPED, assertInstanceOf(SyncOutcome.Interrupted::class.java, outcome).reason)
+        assertEquals(1, chunks)
+        assertTrue(message("deadline_upload").startsWith("You asked to stop"))
+    }
+
+    @Test
     fun `an empty scan ends in success, not in an error`() = runTest {
         setUp()
 

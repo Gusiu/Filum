@@ -2,7 +2,9 @@ package pl.wspa.filum.app.work
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.util.Log
@@ -21,7 +23,6 @@ import pl.wspa.filum.data.LogLevel
 import pl.wspa.filum.data.LogEventEntity
 import pl.wspa.filum.data.SyncSessionEntity
 import pl.wspa.filum.protocol.ManifestRequest
-import pl.wspa.filum.sync.Deadline
 
 /**
  * The sync cycle run in the background, as a `dataSync` foreground service.
@@ -51,9 +52,9 @@ class SyncWorker(
 
         val remaining = budget.remainingSeconds()
         val startedAt = System.currentTimeMillis()
-        val deadlineAt = startedAt + remaining * 1000
+        val deadline = container.cycleStop.deadline(budgetEndsAtMillis = startedAt + remaining * 1000)
 
-        setForeground(foregroundInfo(LOOKING_FOR_SERVER))
+        setForeground(foregroundInfo(LOOKING_FOR_SERVER, stoppable = true))
 
         // Without the lock, Wi-Fi power saving can cut throughput several times over,
         // and the budget then drains on waiting rather than on transferring.
@@ -61,21 +62,22 @@ class SyncWorker(
 
         return try {
             val result = coroutineScope {
-                val progress = launch { followProgress(startedAt) }
+                val progress = launch { followProgress(startedAt, deadline) }
                 try {
                     container.syncRunner.runOnce(
                         mode = if (isFullReconciliation()) ManifestRequest.MODE_FULL else ManifestRequest.MODE_DELTA,
-                        deadline = Deadline { System.currentTimeMillis() >= deadlineAt },
+                        deadline = deadline,
                     )
                 } finally {
                     progress.cancel()
                 }
             }
-            interpret(result)
+            interpret(result, deadline.stopRequested)
         } catch (e: Exception) {
             Log.w(TAG, "The cycle ended in an exception", e)
             log(LogLevel.ERROR, "worker_failed", e.message ?: e::class.java.simpleName)
-            Result.retry()
+            // A retry would start again what the person had just stopped.
+            if (deadline.stopRequested) Result.success() else Result.retry()
         } finally {
             runCatching { wifiLock?.release() }
             // Time spent is always recorded, including after an exception and after
@@ -85,11 +87,12 @@ class SyncWorker(
         }
     }
 
-    private fun interpret(result: CycleResult): Result = when (CycleOutcomes.decide(result)) {
-        WorkerDecision.SUCCESS -> Result.success()
-        WorkerDecision.RETRY -> Result.retry()
-        WorkerDecision.FAILURE -> Result.failure()
-    }
+    private fun interpret(result: CycleResult, stopRequested: Boolean): Result =
+        when (CycleOutcomes.decide(result, stopRequested)) {
+            WorkerDecision.SUCCESS -> Result.success()
+            WorkerDecision.RETRY -> Result.retry()
+            WorkerDecision.FAILURE -> Result.failure()
+        }
 
     /**
      * Whether this cycle should agree the complete file set.
@@ -122,36 +125,47 @@ class SyncWorker(
      * Keeps the notification in step with the cycle until cancelled. The progress is read from
      * the database, where the cycle records it anyway, so the sync engine needs no hook for it.
      */
-    private suspend fun followProgress(runStartedAt: Long) {
+    private suspend fun followProgress(runStartedAt: Long, deadline: CycleStop.CycleDeadline) {
         var shown = LOOKING_FOR_SERVER
         while (true) {
             delay(PROGRESS_INTERVAL_MILLIS)
+            val stopRequested = deadline.stopRequested
             val files = container.database.files()
             val text = progressText(
                 session = container.database.sessions().latest(),
                 runStartedAt = runStartedAt,
                 waitingFiles = files.countWaiting(),
                 remainingBytes = files.remainingBytes(),
+                stopRequested = stopRequested,
             )
             if (text != shown) {
-                setForeground(foregroundInfo(text))
+                setForeground(foregroundInfo(text, stoppable = !stopRequested))
                 shown = text
             }
         }
     }
 
-    private fun foregroundInfo(text: String): ForegroundInfo {
+    /** [stoppable]: whether the notification offers to stop the cycle - not once it is stopping. */
+    private fun foregroundInfo(text: String, stoppable: Boolean): ForegroundInfo {
         ensureChannel()
 
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setContentTitle("Filum")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setOngoing(true)
             .setSilent(true)
-            .build()
 
-        return ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        if (stoppable) {
+            val stop = PendingIntent.getBroadcast(
+                applicationContext, 0,
+                Intent(applicationContext, StopCycleReceiver::class.java),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop)
+        }
+
+        return ForegroundInfo(NOTIFICATION_ID, builder.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
     private fun ensureChannel() {
@@ -192,7 +206,11 @@ internal fun progressText(
     runStartedAt: Long,
     waitingFiles: Int,
     remainingBytes: Long,
+    stopRequested: Boolean,
 ): String = when {
+    // Transfers under way are let finish, which on a slow link takes a while; meanwhile the
+    // text says the request to stop was heard.
+    stopRequested -> "Stopping…"
     // A session that started before this run belongs to an earlier cycle.
     session == null || session.startedAt < runStartedAt -> LOOKING_FOR_SERVER
     session.endedAt != null -> "Finishing…"

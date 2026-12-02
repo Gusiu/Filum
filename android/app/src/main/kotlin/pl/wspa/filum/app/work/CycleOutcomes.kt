@@ -16,7 +16,15 @@ enum class WorkerDecision { SUCCESS, RETRY, FAILURE }
  */
 object CycleOutcomes {
 
-    fun decide(result: CycleResult): WorkerDecision = when (result) {
+    /**
+     * [stopRequested]: the person asked to stop this cycle. Whatever then ended it - say, a
+     * server that never answered - the work is not retried: a retry would start again what
+     * they had just stopped.
+     */
+    fun decide(result: CycleResult, stopRequested: Boolean = false): WorkerDecision =
+        if (stopRequested) WorkerDecision.SUCCESS else byResult(result)
+
+    private fun byResult(result: CycleResult): WorkerDecision = when (result) {
         is CycleResult.Done -> when (val outcome = result.outcome) {
             is SyncOutcome.Completed -> WorkerDecision.SUCCESS
 
@@ -27,6 +35,9 @@ object CycleOutcomes {
 
                 // The network vanished mid-cycle. Worth trying again when it returns.
                 InterruptReason.CONNECTION -> WorkerDecision.RETRY
+
+                // The person stopped the cycle; the queue waits for the next one.
+                InterruptReason.STOPPED -> WorkerDecision.SUCCESS
             }
 
             is SyncOutcome.Failed -> WorkerDecision.RETRY

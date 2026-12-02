@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
                                 state = state,
                                 activity = activity,
                                 onSyncNow = model::syncNow,
+                                onStop = model::stopSync,
                                 onVerify = model::verify,
                                 onMassChangeSeen = model::acknowledgeMassChange,
                                 onScheduleChange = model::setSchedule,
