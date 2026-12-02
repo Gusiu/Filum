@@ -4,11 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -25,8 +28,8 @@ import pl.wspa.filum.data.ExclusionEntity
 import pl.wspa.filum.data.SettingsEntity
 import pl.wspa.filum.data.SyncSessionEntity
 import pl.wspa.filum.data.WitnessedHeadEntity
+import pl.wspa.filum.scan.CanonicalPath
 import pl.wspa.filum.scan.Environment
-import pl.wspa.filum.scan.ExclusionRules
 import pl.wspa.filum.sync.JournalLevel
 import java.io.File
 import java.text.SimpleDateFormat
@@ -66,7 +69,7 @@ data class UiState(
     val lastError: String? = null,
     val verifying: Boolean = false,
     val verification: String? = null,
-    val folders: List<FolderChoice> = emptyList(),
+    val folder: FolderListing? = null,
     val foldersLoading: Boolean = false,
 )
 
@@ -86,6 +89,15 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     val activity: StateFlow<SyncActivity> =
         SyncScheduler.observeActivity(container.context)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SyncActivity.Idle)
+
+    /** The person's exclusions - folders and single files - as the scan reads them. */
+    val excluded: StateFlow<List<String>> =
+        container.database.exclusions().observeAll()
+            .map { rows -> rows.filter { it.enabled }.map { it.pathPrefix } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** The folder being read for the Folders screen; a newer request replaces it. */
+    private var folderRead: Job? = null
 
     init {
         refresh()
@@ -218,54 +230,78 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    /**
-     * Loads the top-level directories along with the current exclusions.
-     *
-     * The item count comes from a single `list()` call, not from walking the tree: the screen
-     * is to open at once, and nobody needs the exact number of files in Download to make a
-     * decision.
-     */
+    /** Opens the Folders screen at the top of the shared storage. */
     fun openFolders() {
-        _state.value = _state.value.copy(screen = Screen.FOLDERS, foldersLoading = true)
+        _state.value = _state.value.copy(screen = Screen.FOLDERS)
+        openFolder(Environment.externalStorageRootPath())
+    }
 
-        viewModelScope.launch {
-            val folders = withContext(Dispatchers.IO) { readFolders() }
-            _state.value = _state.value.copy(folders = folders, foldersLoading = false)
+    /**
+     * Lists one folder, without walking the tree below it: the screen is to open at once, and
+     * what a subfolder holds is counted by a single `list()` call.
+     */
+    fun openFolder(absolutePath: String) {
+        _state.value = _state.value.copy(foldersLoading = true)
+
+        folderRead?.cancel()
+        folderRead = viewModelScope.launch {
+            val listing = withContext(Dispatchers.IO) { readFolder(absolutePath) }
+            _state.value = _state.value.copy(folder = listing, foldersLoading = false)
         }
     }
 
+    fun openParentFolder() {
+        val folder = _state.value.folder ?: return
+        if (folder.path.isEmpty()) return
+        File(folder.absolutePath).parent?.let(::openFolder)
+    }
+
+    /**
+     * Excludes a folder or a single file, or lifts its exclusion.
+     *
+     * What waits in the queue under a new exclusion is marked skipped at once, because the
+     * upload sends whatever waits there - a cycle running now included. Lifting one makes the
+     * next cycle walk the whole tree, because the files under it have not changed and the
+     * MediaStore delta would never list them. The exclusion is deleted before the full scan is
+     * asked for: the runner relies on that order when it records a scan.
+     */
     fun setExcluded(path: String, excluded: Boolean) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val dao = container.database.exclusions()
-                if (excluded) dao.save(ExclusionEntity(path)) else dao.delete(ExclusionEntity(path))
+            // Once begun, both writes are made even if the screen closes in between: an
+            // exclusion lifted without the full scan would leave its files out until the
+            // weekly one.
+            withContext(Dispatchers.IO + NonCancellable) {
+                val database = container.database
+                if (excluded) {
+                    database.exclusions().save(ExclusionEntity(path))
+                    database.files().skipWaitingUnder(path, System.currentTimeMillis())
+                } else {
+                    database.exclusions().delete(ExclusionEntity(path))
+                    database.scanState().requireFullScan()
+                }
             }
-
-            _state.value = _state.value.copy(
-                folders = _state.value.folders.map {
-                    if (it.path == path) it.copy(excluded = excluded) else it
-                },
-            )
         }
     }
 
-    private suspend fun readFolders(): List<FolderChoice> {
-        val excluded = container.database.exclusions().active().map { it.pathPrefix }.toSet()
-        val root = File(Environment.externalStorageRootPath())
+    private fun readFolder(absolutePath: String): FolderListing {
+        val root = Environment.externalStorageRootPath()
 
-        val directories = root.listFiles()
-            ?.filter { it.isDirectory && !it.name.startsWith(".") }
-            ?.sortedBy { it.name.lowercase() }
-            ?: return emptyList()
+        val items = File(absolutePath).listFiles()
+            ?.mapNotNull { child ->
+                val path = CanonicalPath.of(root, child.absolutePath) ?: return@mapNotNull null
+                val isDirectory = child.isDirectory
+                FolderItem(
+                    path = path,
+                    name = child.name,
+                    absolutePath = child.absolutePath,
+                    isDirectory = isDirectory,
+                    itemCount = if (isDirectory) child.list()?.size ?: -1 else 0,
+                    size = if (isDirectory) 0 else child.length(),
+                )
+            }
+            ?.sortedWith(compareBy<FolderItem>({ !it.isDirectory }, { it.name.lowercase() }))
 
-        return directories.map { directory ->
-            FolderChoice(
-                path = directory.name,
-                excluded = directory.name in excluded,
-                fileCount = directory.list()?.size ?: -1,
-                suggested = directory.name in ExclusionRules.SUGGESTED_FOR_EXCLUSION,
-            )
-        }
+        return FolderListing(absolutePath, path = CanonicalPath.of(root, absolutePath) ?: "", items)
     }
 
     fun setIntegrityPolicy(policy: IntegrityPolicy) {

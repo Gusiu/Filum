@@ -144,6 +144,25 @@ class ExclusionRulesTest {
     }
 
     @Test
+    fun `a single file can be excluded`() {
+        val custom = ExclusionRules(userPrefixes = listOf("DCIM/Camera/IMG_0001.JPG"))
+
+        assertTrue(custom.isExcluded("DCIM/Camera/IMG_0001.JPG"))
+        assertFalse(custom.isExcluded("DCIM/Camera/IMG_0001.JPG.xmp"))
+        assertFalse(custom.isExcluded("DCIM/Camera/IMG_0002.JPG"))
+    }
+
+    @Test
+    fun `an exclusion covers what is under it, not names that only begin the same`() {
+        val custom = ExclusionRules(userPrefixes = listOf("DCIM/Cam"))
+
+        assertFalse(custom.isExcluded("DCIM/Camera/IMG_0001.JPG"))
+        assertFalse(custom.isExcludedDirectory("DCIM/Camera"))
+        assertTrue(custom.isExcludedDirectory("DCIM/Cam/sub"))
+        assertTrue(custom.isExcluded("DCIM/Cam/sub/IMG_0001.JPG"))
+    }
+
+    @Test
     fun `the default exclusions can be turned off`() {
         val bare = ExclusionRules(userPrefixes = emptyList(), includeDefaults = false)
 

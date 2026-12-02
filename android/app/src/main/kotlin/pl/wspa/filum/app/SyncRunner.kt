@@ -140,7 +140,7 @@ class SyncRunner(private val container: AppContainer) {
         }
         val outcome = engine.run(
             sessionId, if (scan.usedDelta) mode else ManifestRequest.MODE_FULL, scan.files, deadline,
-            onManifestAgreed = { scan.state?.let { container.database.scanState().save(it) } },
+            onManifestAgreed = { scan.state?.let { recordScan(it, scan.excluded) } },
         )
 
         finishSession(sessionId, outcome, scan.usedDelta)
@@ -224,15 +224,27 @@ class SyncRunner(private val container: AppContainer) {
     // --- scan ---
 
     /**
-     * The files of one cycle, whether the fast path could be used, and the scan state to record
-     * once the manifest is agreed - none for a measurement, which leaves the scan state alone.
+     * The files of one cycle, whether the fast path could be used, the scan state to record
+     * once the manifest is agreed - none for a measurement, which leaves the scan state alone -
+     * and the person's exclusions the scan applied.
      */
-    private class Scan(val files: Sequence<ScannedFile>, val usedDelta: Boolean, val state: ScanStateEntity?)
+    private class Scan(
+        val files: Sequence<ScannedFile>,
+        val usedDelta: Boolean,
+        val state: ScanStateEntity?,
+        val excluded: List<String> = emptyList(),
+    )
 
     private suspend fun collectFiles(mode: String): Scan {
-        val exclusions = ExclusionRules(
-            userPrefixes = container.database.exclusions().active().map { it.pathPrefix }
-        )
+        val excluded = container.database.exclusions().active().map { it.pathPrefix }
+
+        // The upload sends whatever waits in the queue, scanned this cycle or not. Excluding
+        // something takes its files out of the queue at once, but a cycle running at that
+        // moment may queue some of them again; they are set aside here.
+        val now = System.currentTimeMillis()
+        excluded.forEach { container.database.files().skipWaitingUnder(it, now) }
+
+        val exclusions = ExclusionRules(userPrefixes = excluded)
         val scanState = container.database.scanState().get(VOLUME)
 
         if (mode == ManifestRequest.MODE_DELTA && scanState != null && scanState.lastFullScanAt != null) {
@@ -243,6 +255,7 @@ class SyncRunner(private val container: AppContainer) {
                 return Scan(
                     changed.asSequence(), usedDelta = true,
                     state = scanState.copy(lastGeneration = media.currentGeneration()),
+                    excluded = excluded,
                 )
             }
             // null means the counter went backwards, i.e. the MediaStore index was rebuilt -
@@ -255,7 +268,22 @@ class SyncRunner(private val container: AppContainer) {
         return Scan(
             FilesystemScanner(root, exclusions).walk(), usedDelta = false,
             state = ScanStateEntity(VOLUME, generation, lastFullScanAt = System.currentTimeMillis()),
+            excluded = excluded,
         )
+    }
+
+    /**
+     * Records the scan as done. An exclusion lifted while this cycle ran left its files out of
+     * the scan, so then the next cycle has to walk the whole tree after all. The check comes
+     * after the save, and lifting an exclusion deletes it before asking for a full scan, so a
+     * full scan stays due whichever way the two interleave.
+     */
+    private suspend fun recordScan(state: ScanStateEntity, excluded: List<String>) {
+        val database = container.database
+        database.scanState().save(state)
+
+        val stillExcluded = database.exclusions().active().map { it.pathPrefix }
+        if (!stillExcluded.containsAll(excluded)) database.scanState().requireFullScan()
     }
 
     private suspend fun finishSession(sessionId: String, outcome: SyncOutcome, usedDelta: Boolean) {

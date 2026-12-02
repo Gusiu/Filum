@@ -108,6 +108,23 @@ interface FileEntryDao {
     suspend fun markFailed(path: String, state: FileState, error: String, at: Long)
 
     /**
+     * Takes what waits at or under a newly excluded [path] - a directory or a single file - out
+     * of the queue. The upload sends whatever waits there, scanned this cycle or not.
+     *
+     * The path is compared with substr, not LIKE: LIKE reads `_` and `%` in a name as wildcards
+     * and ignores the case of ASCII letters, so it would also catch paths beside the excluded
+     * one. The comparison is the one the scan applies (`ExclusionRules.covers`).
+     */
+    @Query(
+        """
+        UPDATE file_entry SET state = 'SKIPPED', updatedAt = :at
+        WHERE state IN ('PENDING', 'IN_PROGRESS', 'FAILED_TRANSIENT')
+            AND (path = :path OR substr(path, 1, length(:path) + 1) = :path || '/')
+        """
+    )
+    suspend fun skipWaitingUnder(path: String, at: Long): Int
+
+    /**
      * Cleans up successfully finished entries older than the given moment.
      *
      * The queue is not an archive - the history lives in the journal and in the sessions.
@@ -147,6 +164,13 @@ interface ScanStateDao {
 
     @Upsert
     suspend fun save(state: ScanStateEntity)
+
+    /**
+     * Makes the next cycle walk the whole tree. Files under an exclusion just lifted have not
+     * changed, so the MediaStore delta would never list them.
+     */
+    @Query("UPDATE scan_state SET lastFullScanAt = NULL")
+    suspend fun requireFullScan()
 
     @Query("DELETE FROM scan_state")
     suspend fun clear()
