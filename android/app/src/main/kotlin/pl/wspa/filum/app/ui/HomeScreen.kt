@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import pl.wspa.filum.app.work.StopOffer
 import pl.wspa.filum.app.work.SyncActivity
 import pl.wspa.filum.data.Schedule
 import pl.wspa.filum.data.WitnessedHeadEntity
@@ -41,6 +42,7 @@ import pl.wspa.filum.protocol.IntegrityPolicy
 fun HomeScreen(
     state: UiState,
     activity: SyncActivity,
+    stopOffer: StopOffer,
     onSyncNow: () -> Unit,
     onStop: () -> Unit,
     onVerify: () -> Unit,
@@ -113,14 +115,12 @@ fun HomeScreen(
             }
         }
 
-        if (running) {
-            // Forgotten when the cycle ends, so the next one starts with the button enabled.
-            var stopping by remember { mutableStateOf(false) }
+        // Offered by the cycle itself rather than by WorkManager, which shows a cycle started by
+        // hand as running before it begins, when a request to stop would reach nothing.
+        if (stopOffer != StopOffer.NONE) {
+            val stopping = stopOffer == StopOffer.STOPPING
             OutlinedButton(
-                onClick = {
-                    stopping = true
-                    onStop()
-                },
+                onClick = onStop,
                 enabled = !stopping,
                 modifier = Modifier.fillMaxWidth(),
             ) {

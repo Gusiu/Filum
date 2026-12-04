@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
                 val state by model.state.collectAsState()
                 val log by model.log.collectAsState()
                 val activity by model.activity.collectAsState()
+                val stopOffer by model.stopOffer.collectAsState()
                 val excluded by model.excluded.collectAsState()
 
                 // Full storage access is granted in the system settings, outside the
@@ -51,6 +52,7 @@ class MainActivity : ComponentActivity() {
                             Screen.HOME -> HomeScreen(
                                 state = state,
                                 activity = activity,
+                                stopOffer = stopOffer,
                                 onSyncNow = model::syncNow,
                                 onStop = model::stopSync,
                                 onVerify = model::verify,

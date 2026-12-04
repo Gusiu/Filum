@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import pl.wspa.filum.app.AppContainer
 import pl.wspa.filum.app.PairingResult
 import pl.wspa.filum.app.VerificationResult
+import pl.wspa.filum.app.work.StopOffer
 import pl.wspa.filum.app.work.SyncActivity
 import pl.wspa.filum.app.work.SyncScheduler
 import pl.wspa.filum.data.LogEventEntity
@@ -89,6 +90,9 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     val activity: StateFlow<SyncActivity> =
         SyncScheduler.observeActivity(container.context)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SyncActivity.Idle)
+
+    /** Whether the home screen offers to stop a cycle - only one that has begun hears it. */
+    val stopOffer: StateFlow<StopOffer> = container.cycleStop.offer
 
     /** The person's exclusions - folders and single files - as the scan reads them. */
     val excluded: StateFlow<List<String>> =

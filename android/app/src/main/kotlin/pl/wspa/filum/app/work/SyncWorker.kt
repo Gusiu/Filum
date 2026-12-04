@@ -52,8 +52,17 @@ class SyncWorker(
 
         val remaining = budget.remainingSeconds()
         val startedAt = System.currentTimeMillis()
-        val deadline = container.cycleStop.deadline(budgetEndsAtMillis = startedAt + remaining * 1000)
+        val deadline = container.cycleStop.begin(budgetEndsAtMillis = startedAt + remaining * 1000)
 
+        // Until it ends, the home screen offers to stop the cycle.
+        return try {
+            runCycle(budget, startedAt, deadline)
+        } finally {
+            container.cycleStop.end(deadline)
+        }
+    }
+
+    private suspend fun runCycle(budget: BudgetTracker, startedAt: Long, deadline: CycleStop.CycleDeadline): Result {
         setForeground(foregroundInfo(LOOKING_FOR_SERVER, stoppable = true))
 
         // Without the lock, Wi-Fi power saving can cut throughput several times over,

@@ -13,7 +13,7 @@ class CycleStopTest {
 
     @Test
     fun `a stop asked for during the cycle reaches its deadline with its own reason`() {
-        val deadline = stop.deadline(budgetEndsAtMillis = Long.MAX_VALUE)
+        val deadline = stop.begin(budgetEndsAtMillis = Long.MAX_VALUE)
         assertFalse(deadline.reached())
 
         stop.request()
@@ -28,15 +28,46 @@ class CycleStopTest {
         // A request left over from an earlier cycle; the next one must still run.
         stop.request()
 
-        val deadline = stop.deadline(budgetEndsAtMillis = Long.MAX_VALUE)
+        val deadline = stop.begin(budgetEndsAtMillis = Long.MAX_VALUE)
 
         assertFalse(deadline.reached())
         assertFalse(deadline.stopRequested)
     }
 
     @Test
+    fun `stop is offered only from the beginning of a cycle to its end`() {
+        // Before the cycle begins a request would not reach it.
+        assertEquals(StopOffer.NONE, stop.offer.value)
+
+        val deadline = stop.begin(budgetEndsAtMillis = Long.MAX_VALUE)
+        assertEquals(StopOffer.STOP, stop.offer.value)
+
+        stop.request()
+        assertTrue(deadline.stopRequested)
+        assertEquals(StopOffer.STOPPING, stop.offer.value)
+
+        stop.end(deadline)
+        assertEquals(StopOffer.NONE, stop.offer.value)
+    }
+
+    @Test
+    fun `a cycle that begins while another is stopping is offered its own stop`() {
+        // The scheduled cycle and one started by hand may run side by side.
+        val first = stop.begin(budgetEndsAtMillis = Long.MAX_VALUE)
+        stop.request()
+        val second = stop.begin(budgetEndsAtMillis = Long.MAX_VALUE)
+        assertEquals(StopOffer.STOP, stop.offer.value)
+
+        stop.end(first)
+        stop.request()
+
+        assertTrue(second.stopRequested)
+        assertEquals(StopOffer.STOPPING, stop.offer.value)
+    }
+
+    @Test
     fun `a spent budget reaches the deadline as a budget stop`() {
-        val deadline = stop.deadline(budgetEndsAtMillis = 0)
+        val deadline = stop.begin(budgetEndsAtMillis = 0)
 
         assertTrue(deadline.reached())
         assertFalse(deadline.stopRequested)
