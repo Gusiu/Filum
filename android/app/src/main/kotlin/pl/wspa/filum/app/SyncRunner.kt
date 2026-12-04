@@ -252,7 +252,7 @@ class SyncRunner(private val container: AppContainer) {
             // Read before the query: a file changed after it is then listed again next time.
             // Read after, the counter could pass a change the query did not see, and the delta
             // would never list that file.
-            val generation = media.currentGeneration()
+            val generation = media.generationToRemember()
             val changed = media.changedSince(scanState.lastGeneration)
 
             if (changed != null) {
@@ -267,7 +267,7 @@ class SyncRunner(private val container: AppContainer) {
         }
 
         val root = File(pl.wspa.filum.scan.Environment.externalStorageRootPath())
-        val generation = runCatching { MediaStoreScanner(container.context).currentGeneration() }.getOrDefault(0)
+        val generation = runCatching { MediaStoreScanner(container.context).generationToRemember() }.getOrDefault(0)
 
         return Scan(
             FilesystemScanner(root, exclusions).walk(), usedDelta = false,

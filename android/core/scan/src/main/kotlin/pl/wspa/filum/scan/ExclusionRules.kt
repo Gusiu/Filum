@@ -109,5 +109,8 @@ class ExclusionRules(
          * leave a file on the server that looks complete and is not.
          */
         const val QUIESCENCE_SECONDS = 60L
+
+        /** Whether a file modified at [mtime] is still inside the quiet window at [now], both in seconds. */
+        fun isSettling(mtime: Long, now: Long): Boolean = now - mtime < QUIESCENCE_SECONDS
     }
 }

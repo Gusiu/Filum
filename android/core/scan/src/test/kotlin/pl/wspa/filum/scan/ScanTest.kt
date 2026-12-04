@@ -278,3 +278,67 @@ class FilesystemScannerTest {
         assertEquals(5, scanner(root).walk().take(5).count())
     }
 }
+
+/**
+ * The MediaStore counter remembered after a scan. A scan skips a file still inside the quiet
+ * window; a counter remembered past that file would keep the incremental scans from listing it
+ * again, and it would wait for the full scan, days later.
+ */
+class HeldBackGenerationTest {
+
+    private val now = 1_756_400_000L
+    private val current = 100L
+
+    @Test
+    fun `with nothing in the quiet window the current counter is remembered`() {
+        assertEquals(current, heldBackGeneration(current, emptyList(), now))
+        assertEquals(current, heldBackGeneration(current, listOf(IndexedChange(mtime = now - 600, generation = 90)), now))
+    }
+
+    @Test
+    fun `a file still in the quiet window holds the counter just below its change`() {
+        // A photo saved moments before the scan: the scan skips it, the next one must list it.
+        val photo = IndexedChange(mtime = now - 5, generation = 97)
+
+        assertEquals(96, heldBackGeneration(current, listOf(photo), now))
+    }
+
+    @Test
+    fun `the oldest change in the quiet window decides`() {
+        val changes = listOf(
+            IndexedChange(mtime = now - 5, generation = 97),
+            IndexedChange(mtime = now - 30, generation = 95),
+            IndexedChange(mtime = now - 600, generation = 50),
+        )
+
+        assertEquals(94, heldBackGeneration(current, changes, now))
+    }
+
+    @Test
+    fun `the quiet window ends where the scanners stop skipping`() {
+        val lastSkipped = IndexedChange(mtime = now - ExclusionRules.QUIESCENCE_SECONDS + 1, generation = 97)
+        val firstSent = IndexedChange(mtime = now - ExclusionRules.QUIESCENCE_SECONDS, generation = 97)
+
+        assertTrue(ExclusionRules.isSettling(lastSkipped.mtime, now))
+        assertFalse(ExclusionRules.isSettling(firstSent.mtime, now))
+        assertEquals(96, heldBackGeneration(current, listOf(lastSkipped), now))
+        assertEquals(current, heldBackGeneration(current, listOf(firstSent), now))
+    }
+
+    @Test
+    fun `a file dated in the future does not hold the counter`() {
+        // It stays in the quiet window until that date; holding the counter for it would make
+        // every incremental scan meanwhile list everything changed since.
+        val future = IndexedChange(mtime = now + 3600, generation = 40)
+
+        assertEquals(current, heldBackGeneration(current, listOf(future), now))
+    }
+
+    @Test
+    fun `the counter never moves past its current value`() {
+        // A change counted after the counter was read is listed next time anyway.
+        val later = IndexedChange(mtime = now - 1, generation = 150)
+
+        assertEquals(current, heldBackGeneration(current, listOf(later), now))
+    }
+}

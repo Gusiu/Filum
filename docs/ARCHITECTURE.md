@@ -159,6 +159,10 @@ it in the queue as skipped, because the upload sends whatever waits there. Lifti
 makes the next cycle a full walk: the files under it have not changed, so the fast path would
 never list them.
 
+Both paths skip a file modified within the last minute, which may still be being written
+(protocol §5.3). The generation remembered after such a scan stops just below that file's
+change, so the next fast scan lists it again instead of leaving it to the periodic walk.
+
 Both paths record `mtime` **in seconds**, normalised in one place (ADR-011).
 
 ### 3.4 Route racing
