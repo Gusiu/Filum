@@ -249,12 +249,16 @@ class SyncRunner(private val container: AppContainer) {
 
         if (mode == ManifestRequest.MODE_DELTA && scanState != null && scanState.lastFullScanAt != null) {
             val media = MediaStoreScanner(container.context, exclusions)
+            // Read before the query: a file changed after it is then listed again next time.
+            // Read after, the counter could pass a change the query did not see, and the delta
+            // would never list that file.
+            val generation = media.currentGeneration()
             val changed = media.changedSince(scanState.lastGeneration)
 
             if (changed != null) {
                 return Scan(
                     changed.asSequence(), usedDelta = true,
-                    state = scanState.copy(lastGeneration = media.currentGeneration()),
+                    state = scanState.copy(lastGeneration = generation),
                     excluded = excluded,
                 )
             }
