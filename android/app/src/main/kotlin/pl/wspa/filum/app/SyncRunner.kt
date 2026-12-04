@@ -140,7 +140,7 @@ class SyncRunner(private val container: AppContainer) {
         }
         val outcome = engine.run(
             sessionId, if (scan.usedDelta) mode else ManifestRequest.MODE_FULL, scan.files, deadline,
-            onManifestAgreed = { scan.state?.let { recordScan(it, scan.excluded) } },
+            onManifestAgreed = { scan.state?.let { recordScan(it, scan.usedDelta, scan.excluded) } },
         )
 
         finishSession(sessionId, outcome, scan.usedDelta)
@@ -273,14 +273,20 @@ class SyncRunner(private val container: AppContainer) {
     }
 
     /**
-     * Records the scan as done. An exclusion lifted while this cycle ran left its files out of
-     * the scan, so then the next cycle has to walk the whole tree after all. The check comes
-     * after the save, and lifting an exclusion deletes it before asking for a full scan, so a
-     * full scan stays due whichever way the two interleave.
+     * Records the scan as done. An incremental scan moves only the counter on: saving the whole
+     * state it read at the start would undo a full scan that lifting an exclusion asked for
+     * meanwhile. An exclusion lifted while this cycle ran left its files out of the scan, so
+     * then the next cycle has to walk the whole tree after all. The check comes after the save,
+     * and lifting an exclusion deletes it before asking for a full scan, so a full scan stays
+     * due whichever way the two interleave.
      */
-    private suspend fun recordScan(state: ScanStateEntity, excluded: List<String>) {
+    private suspend fun recordScan(state: ScanStateEntity, usedDelta: Boolean, excluded: List<String>) {
         val database = container.database
-        database.scanState().save(state)
+        if (usedDelta) {
+            database.scanState().recordGeneration(state.volume, state.lastGeneration)
+        } else {
+            database.scanState().save(state)
+        }
 
         val stillExcluded = database.exclusions().active().map { it.pathPrefix }
         if (!stillExcluded.containsAll(excluded)) database.scanState().requireFullScan()

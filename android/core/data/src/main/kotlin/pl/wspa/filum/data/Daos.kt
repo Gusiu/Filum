@@ -166,6 +166,13 @@ interface ScanStateDao {
     suspend fun save(state: ScanStateEntity)
 
     /**
+     * Moves the MediaStore counter on after an incremental scan and leaves the time of the last
+     * full scan alone, so a full scan asked for while the cycle ran stays due.
+     */
+    @Query("UPDATE scan_state SET lastGeneration = :generation WHERE volume = :volume")
+    suspend fun recordGeneration(volume: String, generation: Long)
+
+    /**
      * Makes the next cycle walk the whole tree. Files under an exclusion just lifted have not
      * changed, so the MediaStore delta would never list them.
      */
