@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -133,23 +134,32 @@ class SyncWorker(
     /**
      * Keeps the notification in step with the cycle until cancelled. The progress is read from
      * the database, where the cycle records it anyway, so the sync engine needs no hook for it.
+     *
+     * A refresh that fails is logged and tried again: thrown on, it would cancel the cycle
+     * running alongside, which the notification only shows.
      */
     private suspend fun followProgress(runStartedAt: Long, deadline: CycleStop.CycleDeadline) {
         var shown = LOOKING_FOR_SERVER
         while (true) {
             delay(PROGRESS_INTERVAL_MILLIS)
-            val stopRequested = deadline.stopRequested
-            val files = container.database.files()
-            val text = progressText(
-                session = container.database.sessions().latest(),
-                runStartedAt = runStartedAt,
-                waitingFiles = files.countWaiting(),
-                remainingBytes = files.remainingBytes(),
-                stopRequested = stopRequested,
-            )
-            if (text != shown) {
-                setForeground(foregroundInfo(text, stoppable = !stopRequested))
-                shown = text
+            try {
+                val stopRequested = deadline.stopRequested
+                val files = container.database.files()
+                val text = progressText(
+                    session = container.database.sessions().latest(),
+                    runStartedAt = runStartedAt,
+                    waitingFiles = files.countWaiting(),
+                    remainingBytes = files.remainingBytes(),
+                    stopRequested = stopRequested,
+                )
+                if (text != shown) {
+                    setForeground(foregroundInfo(text, stoppable = !stopRequested))
+                    shown = text
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not refresh the notification", e)
             }
         }
     }
