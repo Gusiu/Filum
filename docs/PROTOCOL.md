@@ -159,6 +159,9 @@ The server MUST advertise an mDNS/DNS-SD service:
 - instance: `filum-<first 8 chars of pin>`
 - TXT: `v=1`, `k=<server pin>`, `n=<server name>`
 
+When the computer's addresses change, the server MUST advertise the new ones and answer on
+them without a restart.
+
 While scanning over mDNS the client MUST hold a `MulticastLock` - without it, responses
 never reach the application on many devices.
 

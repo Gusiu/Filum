@@ -1,11 +1,14 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Filum.Protocol;
 using Filum.Server;
+using Makaretu.Dns;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Filum.Core.Tests;
@@ -641,4 +644,127 @@ public class MdnsAdvertiserTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
+}
+
+/// <summary>
+/// Following the computer to a new address, so that after a DHCP lease from another network
+/// the phone finds the server without a restart.
+/// </summary>
+public sealed class MdnsAddressChangeTests : IDisposable
+{
+    // Documentation ranges (RFC 5737), which no real network uses.
+    private static readonly IPAddress OldAddress = IPAddress.Parse("192.0.2.10");
+    private static readonly IPAddress NewAddress = IPAddress.Parse("198.51.100.20");
+
+    private readonly FakeTimeProvider _time = new();
+    private readonly MdnsAdvertiser _advertiser;
+    private IReadOnlyCollection<IPAddress> _addresses = [OldAddress];
+    private int _failingReads;
+    private int _starts;
+
+    public MdnsAddressChangeTests()
+    {
+        var network = new MdnsNetwork(
+            () =>
+            {
+                if (_failingReads > 0)
+                {
+                    _failingReads--;
+                    throw new NetworkInformationException();
+                }
+                return _addresses;
+            },
+            () =>
+            {
+                // No interfaces and neither IP version: the service opens no sockets, yet each
+                // Start() looks at the interfaces afresh and reports them - the moment a real
+                // service reopens its sockets.
+                var service = new MulticastService(_ => []) { UseIpv4 = false, UseIpv6 = false };
+                service.NetworkInterfaceDiscovered += (_, _) => _starts++;
+                return service;
+            });
+        _advertiser = new MdnsAdvertiser(new FilumOptions(), CertificateStore.InMemory(), network, _time,
+                                         NullLogger<MdnsAdvertiser>.Instance);
+    }
+
+    public void Dispose() => _advertiser.Dispose();
+
+    [Fact]
+    public async Task AMinuteAfterTheAddressChanges_ThePhoneIsGivenTheNewAddress()
+    {
+        await _advertiser.StartAsync(CancellationToken.None);
+
+        _addresses = [NewAddress];
+        _time.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.Equal([NewAddress], await AdvertisedAddressesAsync());
+    }
+
+    [Fact]
+    public async Task AMinuteAfterTheAddressChanges_TheSocketsHaveBeenReopened()
+    {
+        await _advertiser.StartAsync(CancellationToken.None);
+
+        _addresses = [NewAddress];
+        _time.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.Equal(2, _starts);
+    }
+
+    [Fact]
+    public async Task WhileTheAddressStaysTheSame_TheSocketsAreLeftAlone()
+    {
+        await _advertiser.StartAsync(CancellationToken.None);
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.Equal(1, _starts);
+        Assert.Equal([OldAddress], await AdvertisedAddressesAsync());
+    }
+
+    [Fact]
+    public async Task AnAddressSeenAtASingleCheck_IsNotAdvertised()
+    {
+        // Addresses change in bursts, and the advertisement follows the state they settle in.
+        await _advertiser.StartAsync(CancellationToken.None);
+
+        _addresses = [NewAddress];
+        _time.Advance(MdnsAdvertiser.AddressCheckInterval);
+        _addresses = [OldAddress];
+        _time.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.Equal(1, _starts);
+        Assert.Equal([OldAddress], await AdvertisedAddressesAsync());
+    }
+
+    [Fact]
+    public async Task AFailedCheck_IsMadeAgainAtTheNextOne()
+    {
+        // An exception escaping a timer callback would end the whole server.
+        await _advertiser.StartAsync(CancellationToken.None);
+
+        _failingReads = 1;
+        _addresses = [NewAddress];
+        _time.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.Equal([NewAddress], await AdvertisedAddressesAsync());
+    }
+
+    /// <summary>
+    /// What the phone is told: the instance's SRV record names the host, and the host's
+    /// A records carry the addresses it connects to.
+    /// </summary>
+    private async Task<IPAddress[]> AdvertisedAddressesAsync()
+    {
+        var names = _advertiser.Discovery!.NameServer;
+        var instance = new DomainName($"{_advertiser.InstanceName}.{MdnsAdvertiser.ServiceType}.local");
+
+        var srv = (await names.ResolveAsync(Query(instance, DnsType.SRV))).Answers.OfType<SRVRecord>().Single();
+        var host = await names.ResolveAsync(Query(srv.Target, DnsType.A));
+
+        return [.. host.Answers.OfType<ARecord>().Select(record => record.Address)];
+    }
+
+    private static Message Query(DomainName name, DnsType type) =>
+        new() { Questions = { new Question { Name = name, Type = type } } };
 }
