@@ -133,14 +133,17 @@ class SyncRunner(private val container: AppContainer) {
 
         // A measurement walks its own directory and leaves the scan state of the shared
         // storage alone, so the next real cycle neither skips nor repeats anything.
-        val (files, usedDelta) = if (override != null) {
-            FilesystemScanner(override.root).walk() to false
+        val scan = if (override != null) {
+            Scan(FilesystemScanner(override.root).walk(), usedDelta = false, state = null)
         } else {
             collectFiles(mode)
         }
-        val outcome = engine.run(sessionId, if (usedDelta) mode else ManifestRequest.MODE_FULL, files, deadline)
+        val outcome = engine.run(
+            sessionId, if (scan.usedDelta) mode else ManifestRequest.MODE_FULL, scan.files, deadline,
+            onManifestAgreed = { scan.state?.let { recordScan(it, scan.usedDelta, scan.excluded) } },
+        )
 
-        finishSession(sessionId, outcome, usedDelta)
+        finishSession(sessionId, outcome, scan.usedDelta)
 
         // The ledger is held up to the head this phone witnessed last (§9.5) - after a cycle
         // that completed. One cut short by the network would only add a failed check to the
@@ -220,35 +223,77 @@ class SyncRunner(private val container: AppContainer) {
 
     // --- scan ---
 
-    /** Returns the files and whether the fast path could be used. */
-    private suspend fun collectFiles(mode: String): Pair<Sequence<ScannedFile>, Boolean> {
-        val exclusions = ExclusionRules(
-            userPrefixes = container.database.exclusions().active().map { it.pathPrefix }
-        )
+    /**
+     * The files of one cycle, whether the fast path could be used, the scan state to record
+     * once the manifest is agreed - none for a measurement, which leaves the scan state alone -
+     * and the person's exclusions the scan applied.
+     */
+    private class Scan(
+        val files: Sequence<ScannedFile>,
+        val usedDelta: Boolean,
+        val state: ScanStateEntity?,
+        val excluded: List<String> = emptyList(),
+    )
+
+    private suspend fun collectFiles(mode: String): Scan {
+        val excluded = container.database.exclusions().active().map { it.pathPrefix }
+
+        // The upload sends whatever waits in the queue, scanned this cycle or not. Excluding
+        // something takes its files out of the queue at once, but a cycle running at that
+        // moment may queue some of them again; they are set aside here.
+        val now = System.currentTimeMillis()
+        excluded.forEach { container.database.files().skipWaitingUnder(it, now) }
+
+        val exclusions = ExclusionRules(userPrefixes = excluded)
         val scanState = container.database.scanState().get(VOLUME)
 
         if (mode == ManifestRequest.MODE_DELTA && scanState != null && scanState.lastFullScanAt != null) {
             val media = MediaStoreScanner(container.context, exclusions)
+            // Read before the query: a file changed after it is then listed again next time.
+            // Read after, the counter could pass a change the query did not see, and the delta
+            // would never list that file.
+            val generation = media.generationToRemember()
             val changed = media.changedSince(scanState.lastGeneration)
 
             if (changed != null) {
-                container.database.scanState().save(
-                    scanState.copy(lastGeneration = media.currentGeneration())
+                return Scan(
+                    changed.asSequence(), usedDelta = true,
+                    state = scanState.copy(lastGeneration = generation),
+                    excluded = excluded,
                 )
-                return changed.asSequence() to true
             }
             // null means the counter went backwards, i.e. the MediaStore index was rebuilt -
             // the delta would be partial, so we drop to a full tree walk.
         }
 
         val root = File(pl.wspa.filum.scan.Environment.externalStorageRootPath())
-        val generation = runCatching { MediaStoreScanner(container.context).currentGeneration() }.getOrDefault(0)
+        val generation = runCatching { MediaStoreScanner(container.context).generationToRemember() }.getOrDefault(0)
 
-        container.database.scanState().save(
-            ScanStateEntity(VOLUME, generation, lastFullScanAt = System.currentTimeMillis())
+        return Scan(
+            FilesystemScanner(root, exclusions).walk(), usedDelta = false,
+            state = ScanStateEntity(VOLUME, generation, lastFullScanAt = System.currentTimeMillis()),
+            excluded = excluded,
         )
+    }
 
-        return FilesystemScanner(root, exclusions).walk() to false
+    /**
+     * Records the scan as done. An incremental scan moves only the counter on: saving the whole
+     * state it read at the start would undo a full scan that lifting an exclusion asked for
+     * meanwhile. An exclusion lifted while this cycle ran left its files out of the scan, so
+     * then the next cycle has to walk the whole tree after all. The check comes after the save,
+     * and lifting an exclusion deletes it before asking for a full scan, so a full scan stays
+     * due whichever way the two interleave.
+     */
+    private suspend fun recordScan(state: ScanStateEntity, usedDelta: Boolean, excluded: List<String>) {
+        val database = container.database
+        if (usedDelta) {
+            database.scanState().recordGeneration(state.volume, state.lastGeneration)
+        } else {
+            database.scanState().save(state)
+        }
+
+        val stillExcluded = database.exclusions().active().map { it.pathPrefix }
+        if (!stillExcluded.containsAll(excluded)) database.scanState().requireFullScan()
     }
 
     private suspend fun finishSession(sessionId: String, outcome: SyncOutcome, usedDelta: Boolean) {

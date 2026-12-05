@@ -151,7 +151,17 @@ periodically as reconciliation. Exclusions:
 - `Android/data`, `Android/obb` - inaccessible since Android 11; we do not try to work around it,
 - `Android/media` - **accessible**, and home to WhatsApp among others; do not exclude,
 - `.thumbnails`, `.trashed-*`, `.pending-*`, application cache directories,
-- the user's list from the "Folders" screen.
+- the user's own exclusions - folders or single files - chosen on the "Folders" screen, which
+  browses the whole storage.
+
+Both paths apply the same exclusions. Excluding something also marks what already waits under
+it in the queue as skipped, because the upload sends whatever waits there. Lifting an exclusion
+makes the next cycle a full walk: the files under it have not changed, so the fast path would
+never list them.
+
+Both paths skip a file modified within the last minute, which may still be being written
+(protocol §5.3). The generation remembered after such a scan stops just below that file's
+change, so the next fast scan lists it again instead of leaving it to the periodic walk.
 
 Both paths record `mtime` **in seconds**, normalised in one place (ADR-011).
 
@@ -184,6 +194,9 @@ state and ends by itself.
 - The budget is tracked in `BudgetWindow` over a rolling 24 h window, with a **hard margin**:
   we stop after 5 h, not after 5 h 55 min. Waiting for `onTimeout()` is a mistake - the
   system then kills the work at a moment of its own choosing.
+- The user can stop a running cycle from the app or from its notification. The cycle ends the
+  way it ends when the budget runs out - a transfer under way stops at the next chunk, the
+  rest waits in the queue - and the periodic schedule stays as it was.
 - A `WifiLock` in low-latency mode for the duration of a transfer. Without it, Wi-Fi power
   saving can cut throughput several times over while the budget drains regardless.
 

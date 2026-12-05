@@ -48,7 +48,7 @@ class FilesystemScanner(
 
                 // The quiet window: a file being written right now would reach the server
                 // half-formed and would look complete there.
-                if (nowSeconds() - mtime < ExclusionRules.QUIESCENCE_SECONDS) {
+                if (ExclusionRules.isSettling(mtime, nowSeconds())) {
                     onSkipped(canonical, "modified moments ago")
                     continue
                 }

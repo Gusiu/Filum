@@ -32,6 +32,35 @@ class MediaStoreScanner(
         MediaStore.getGeneration(context, volume)
 
     /**
+     * The counter value to remember for a scan: [currentGeneration], held just below the oldest
+     * change of a file still inside the quiet window. The scan skips such a file, and a counter
+     * past its change would keep the incremental scans from listing it again until the full scan,
+     * days later. Read before the scan, so a file the scan skips is inside the quiet window here too.
+     */
+    fun generationToRemember(volume: String = VOLUME): Long {
+        val current = currentGeneration(volume)
+        // Read after the counter: a file counted by then was modified by then, so it cannot be
+        // taken for one dated in the future.
+        val now = nowSeconds()
+        val recent = resolver.query(
+            MediaStore.Files.getContentUri(volume),
+            arrayOf(MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.GENERATION_MODIFIED),
+            "${MediaStore.MediaColumns.DATE_MODIFIED} > ?",
+            arrayOf((now - ExclusionRules.QUIESCENCE_SECONDS).toString()),
+            null,
+        )?.use { cursor ->
+            val mtimeColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+            val generationColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.GENERATION_MODIFIED)
+            buildList<IndexedChange> {
+                while (cursor.moveToNext()) {
+                    add(IndexedChange(Mtime.fromSeconds(cursor.getLong(mtimeColumn)), cursor.getLong(generationColumn)))
+                }
+            }
+        } ?: error("MediaStore did not answer the query for recent changes")
+        return heldBackGeneration(current, recent, now)
+    }
+
+    /**
      * Files changed since the given generation.
      *
      * Returns `null` when the counter has gone backwards relative to the remembered value -
@@ -92,7 +121,7 @@ class MediaStoreScanner(
                 // DATE_MODIFIED is in seconds - it goes through the same gate as the
                 // filesystem read, so the units can never drift apart.
                 val mtime = Mtime.fromSeconds(cursor.getLong(mtimeColumn))
-                if (nowSeconds() - mtime < ExclusionRules.QUIESCENCE_SECONDS) continue
+                if (ExclusionRules.isSettling(mtime, nowSeconds())) continue
 
                 // The index can be stale: a file deleted outside MediaStore stays in the
                 // database until the next rescan.
@@ -109,6 +138,21 @@ class MediaStoreScanner(
         const val TAG = "FilumMediaStore"
         val VOLUME: String = MediaStore.VOLUME_EXTERNAL_PRIMARY
     }
+}
+
+/** A file's modification time (seconds) and the MediaStore counter value of its last change. */
+internal data class IndexedChange(val mtime: Long, val generation: Long)
+
+/**
+ * [current], held just below the oldest change in [recent] still inside the quiet window at
+ * [nowSeconds]. A file dated in the future does not hold it: it stays in the quiet window until
+ * that date, and every incremental scan meanwhile would list everything changed since.
+ */
+internal fun heldBackGeneration(current: Long, recent: List<IndexedChange>, nowSeconds: Long): Long {
+    val oldest = recent
+        .filter { it.mtime <= nowSeconds && ExclusionRules.isSettling(it.mtime, nowSeconds) }
+        .minOfOrNull { it.generation } ?: return current
+    return minOf(current, oldest - 1)
 }
 
 /** Extracted so it can be substituted in tests and the main path has a single source. */

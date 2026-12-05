@@ -2,6 +2,7 @@ package pl.wspa.filum.app
 
 import android.app.Application
 import android.content.Context
+import pl.wspa.filum.app.work.CycleStop
 import pl.wspa.filum.crypto.DeviceIdentity
 import pl.wspa.filum.crypto.KeySecurity
 import pl.wspa.filum.crypto.FilumTls
@@ -43,6 +44,8 @@ class AppContainer(val context: Context) {
     val syncRunner: SyncRunner by lazy { SyncRunner(this) }
 
     val verification: VerificationRunner by lazy { VerificationRunner(this) }
+
+    val cycleStop = CycleStop()
 
     /** The settings, with defaults on first run. */
     suspend fun settings(): SettingsEntity =

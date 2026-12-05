@@ -33,6 +33,8 @@ class MainActivity : ComponentActivity() {
                 val state by model.state.collectAsState()
                 val log by model.log.collectAsState()
                 val activity by model.activity.collectAsState()
+                val stopOffer by model.stopOffer.collectAsState()
+                val excluded by model.excluded.collectAsState()
 
                 // Full storage access is granted in the system settings, outside the
                 // application, so its state has to be re-read on every return - not only
@@ -50,7 +52,9 @@ class MainActivity : ComponentActivity() {
                             Screen.HOME -> HomeScreen(
                                 state = state,
                                 activity = activity,
+                                stopOffer = stopOffer,
                                 onSyncNow = model::syncNow,
+                                onStop = model::stopSync,
                                 onVerify = model::verify,
                                 onMassChangeSeen = model::acknowledgeMassChange,
                                 onScheduleChange = model::setSchedule,
@@ -67,8 +71,11 @@ class MainActivity : ComponentActivity() {
                             )
 
                             Screen.FOLDERS -> FoldersScreen(
-                                folders = state.folders,
+                                folder = state.folder,
                                 loading = state.foldersLoading,
+                                excluded = excluded,
+                                onOpen = model::openFolder,
+                                onUp = model::openParentFolder,
                                 onToggle = model::setExcluded,
                                 onBack = { model.show(Screen.HOME) },
                             )

@@ -73,7 +73,7 @@ an ordinary JVM, with no emulator, in seconds.
 
 ## Tests
 
-189 unit tests, all on the JVM:
+310 unit tests, all on the JVM:
 
 - **path rules** - the same `docs/testvectors/paths.tsv` vectors as the C# implementation,
 - **key pinning** - vectors from fixed certificates whose fingerprints were computed with openssl,
@@ -83,6 +83,12 @@ an ordinary JVM, with no emulator, in seconds.
 - **engine** - full fakes for the queue and the server, checking state transitions,
 - **the background-retry decision** - extracted from the worker so it can be tested at all,
 - **small-file bundling** - splitting, limits, and partial bundle failure,
+- **exclusions** - what a rule covers, and the reason the folders screen gives for an
+  item left out,
+- **stopping a cycle** - a stop asked for at each stage, from the search for the server
+  to mid-file,
+- **progress in the notification** - the line shown at each stage of a cycle, stopping
+  included,
 - **integrity policy** - whether thorough mode adds a digest to the manifest, whether the
   digest accompanies every chunk, and whether a reported divergence reaches the journal.
 
@@ -125,7 +131,9 @@ green on both sides - because each side did exactly what its author intended.
 | discovery over mDNS | works, checked against the server |
 | integrity check over a sample of files | works |
 | fast/thorough change-detection toggle | works |
-| exclusions screen (Folders) | works |
+| exclusions: folders and single files, picked in a storage browser | works, checked on a phone |
+| stopping a running cycle, from the screen or the notification | works, checked on a phone |
+| cycle progress in the notification | works, checked on a phone |
 | QR scanning with the camera | works, checked on a phone |
 
 Pairing reads the QR code in the server panel with the camera, or takes the `filum1:…`

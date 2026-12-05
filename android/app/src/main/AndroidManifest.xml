@@ -48,6 +48,10 @@
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
+        <receiver
+            android:name="pl.wspa.filum.app.work.StopCycleReceiver"
+            android:exported="false" />
+
     </application>
 
 </manifest>

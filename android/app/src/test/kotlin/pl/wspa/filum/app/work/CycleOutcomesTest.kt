@@ -48,6 +48,24 @@ class CycleOutcomesTest {
     }
 
     @Test
+    fun `a cycle the person stopped is not retried`() {
+        assertEquals(
+            WorkerDecision.SUCCESS,
+            CycleOutcomes.decide(done(SyncOutcome.Interrupted(InterruptReason.STOPPED, 3, 120, filesQueued = 10, filesFailed = 0))),
+        )
+    }
+
+    @Test
+    fun `a stop asked for while the server was being sought is not retried either`() {
+        // The cycle ends without a route, which alone would be retried - and would start again
+        // the work the person had just stopped.
+        assertEquals(
+            WorkerDecision.SUCCESS,
+            CycleOutcomes.decide(CycleResult.NoRoute(listOf("192.168.1.10:8765: no answer")), stopRequested = true),
+        )
+    }
+
+    @Test
     fun `a failed manifest exchange is retried`() {
         assertEquals(
             WorkerDecision.RETRY,

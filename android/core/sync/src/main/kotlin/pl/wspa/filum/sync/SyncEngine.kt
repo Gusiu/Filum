@@ -56,11 +56,18 @@ class SyncEngine(
      */
     private val deferred: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /**
+     * [onManifestAgreed] runs once every scanned file is in the queue and agreed with the
+     * server - not when the cycle stops before that. Only then may the caller record the scan
+     * as done: the next incremental scan lists only what changed after it, so a file it never
+     * queued would wait for the next full scan.
+     */
     suspend fun run(
         sessionId: String,
         mode: String,
         files: Sequence<ScannedFile>,
         deadline: Deadline,
+        onManifestAgreed: suspend () -> Unit = {},
     ): SyncOutcome {
         filesSent.set(0)
         bytesSent.set(0)
@@ -73,6 +80,7 @@ class SyncEngine(
         warnOfMassChange()
         if (reconciled != null) return reconciled
 
+        onManifestAgreed()
         return upload(deadline)
     }
 
@@ -120,6 +128,20 @@ class SyncEngine(
         }
 
         while (batches.hasNext()) {
+            // Agreeing a hundred thousand files takes fifty requests, so the deadline is
+            // checked before each - the first included, so that a stop asked for while the
+            // server was being found takes effect at once. The batches agreed so far are in
+            // the queue, and the scan is not recorded as done, so the next cycle scans the
+            // same files again and queues the rest.
+            if (deadline.reached()) {
+                val reason = deadline.reason()
+                journal.record(
+                    JournalLevel.INFO, "deadline_manifest",
+                    "${cause(reason)} while agreeing the manifest; batches agreed: $index.",
+                )
+                return interrupted(reason)
+            }
+
             val batch = batches.next()
             val isLast = !batches.hasNext()
 
@@ -150,17 +172,6 @@ class SyncEngine(
             }
 
             index++
-
-            // Agreeing a hundred thousand files takes fifty requests. With the budget spent
-            // we stop here - the queue is already partly written, so the next cycle picks
-            // the work up from this point.
-            if (deadline.reached()) {
-                journal.record(
-                    JournalLevel.INFO, "deadline_manifest",
-                    "Budget exhausted while agreeing the manifest, batch $index.",
-                )
-                return interrupted(InterruptReason.BUDGET)
-            }
         }
 
         return null
@@ -225,7 +236,7 @@ class SyncEngine(
         filesQueued = queue.pendingCount()
 
         while (true) {
-            if (deadline.reached()) return stopOnBudget()
+            if (deadline.reached()) return stopAtDeadline(deadline.reason())
 
             // The queue returns the files tried longest ago first, so once a batch holds only
             // files deferred in this cycle, nothing untried is left behind it.
@@ -240,9 +251,9 @@ class SyncEngine(
             val (small, large) = batch.partition { it.size <= config.smallFileThreshold && it.bytesSent == 0L }
             val transfers = group(small).map { Transfer.Bundle(it) } + large.map { Transfer.Single(it) }
 
-            when (sendAll(transfers, deadline)) {
+            when (val stop = sendAll(transfers, deadline)) {
                 InterruptReason.CONNECTION -> return interrupted(InterruptReason.CONNECTION)
-                InterruptReason.BUDGET -> return stopOnBudget()
+                InterruptReason.BUDGET, InterruptReason.STOPPED -> return stopAtDeadline(stop)
                 null -> Unit
             }
         }
@@ -258,8 +269,9 @@ class SyncEngine(
      * Sends one batch with up to [SyncConfig.parallelTransfers] transfers in flight, and says
      * why the cycle has to stop - or null once the whole batch has been dealt with.
      *
-     * When one transfer loses the connection or finds the budget gone, those already running
-     * are let finish - the server keeps whatever it confirmed either way - but none starts.
+     * When one transfer loses the connection or finds the deadline reached, those already
+     * running are let finish - the server keeps whatever it confirmed either way - but none
+     * starts.
      */
     private suspend fun sendAll(transfers: List<Transfer>, deadline: Deadline): InterruptReason? {
         val stop = AtomicReference<InterruptReason?>(null)
@@ -271,7 +283,7 @@ class SyncEngine(
                     slots.withPermit {
                         if (stop.get() != null) return@withPermit
                         if (deadline.reached()) {
-                            stop.compareAndSet(null, InterruptReason.BUDGET)
+                            stop.compareAndSet(null, deadline.reason())
                             return@withPermit
                         }
                         perform(transfer, deadline)?.let { stop.compareAndSet(null, it) }
@@ -296,7 +308,7 @@ class SyncEngine(
                 null
             }
             SendResult.INTERRUPTED -> InterruptReason.CONNECTION
-            SendResult.OUT_OF_BUDGET -> InterruptReason.BUDGET
+            SendResult.DEADLINE -> deadline.reason()
             SendResult.SKIPPED -> {
                 deferred += transfer.file.canonicalPath
                 null
@@ -313,24 +325,32 @@ class SyncEngine(
         SyncOutcome.Interrupted(reason, filesSent.get(), bytesSent.get(), filesQueued, filesFailed.get())
 
     /**
-     * Ending because of the budget. Always through this one path, because a night cycle with
-     * no journal entry cannot be diagnosed - all the user sees is that some files did not
-     * arrive by morning, with no way to find out why.
+     * Ending because the deadline was reached while uploading. Always through this one path,
+     * because a night cycle with no journal entry cannot be diagnosed - all the user sees is
+     * that some files did not arrive by morning, with no way to find out why.
      */
-    private suspend fun stopOnBudget(): SyncOutcome {
+    private suspend fun stopAtDeadline(reason: InterruptReason): SyncOutcome {
         journal.record(
             JournalLevel.INFO, "deadline_upload",
-            "Budget exhausted; stopping cleanly after ${filesSent.get()} files (${bytesSent.get()} B).",
+            "${cause(reason)}; stopping cleanly after ${filesSent.get()} files (${bytesSent.get()} B).",
         )
-        return interrupted(InterruptReason.BUDGET)
+        return interrupted(reason)
+    }
+
+    /** How the journal names the reason the deadline gave. */
+    private fun cause(reason: InterruptReason) = when (reason) {
+        InterruptReason.BUDGET -> "Budget exhausted"
+        InterruptReason.STOPPED -> "You asked to stop"
+        InterruptReason.CONNECTION -> "Connection lost"
     }
 
     /**
-     * INTERRUPTED is a lost connection; OUT_OF_BUDGET is the budget running out mid-file.
-     * Told apart, because one is worth an early retry and the other has to wait for the next
-     * window - and only the budget stop leaves its entry in the journal.
+     * INTERRUPTED is a lost connection; DEADLINE is the deadline reached mid-file - the budget
+     * running out or the person stopping the cycle. Told apart, because a lost connection is
+     * worth an early retry and the others are not - and only a reached deadline leaves its
+     * entry in the journal.
      */
-    private enum class SendResult { SENT, SKIPPED, FAILED, INTERRUPTED, OUT_OF_BUDGET }
+    private enum class SendResult { SENT, SKIPPED, FAILED, INTERRUPTED, DEADLINE }
 
     /**
      * Splits files into bundles fitting the limits from the ping response.
@@ -516,7 +536,7 @@ class SyncEngine(
         val digest = sha256(file)
 
         while (offset < entry.size) {
-            if (deadline.reached()) return SendResult.OUT_OF_BUDGET
+            if (deadline.reached()) return SendResult.DEADLINE
 
             val length = min(config.chunkBytes, entry.size - offset)
 

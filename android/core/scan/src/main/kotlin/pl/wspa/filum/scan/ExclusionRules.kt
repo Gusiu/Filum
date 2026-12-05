@@ -3,9 +3,9 @@ package pl.wspa.filum.scan
 /**
  * Which paths the scan skips (architecture §3.3).
  *
- * The rules are directory prefixes or name patterns. Deliberately simple: the user has to
- * understand them on the Folders screen, and regular expressions in a user interface end
- * in questions nobody knows the answer to.
+ * The rules are path prefixes - a directory or a single file - or name patterns. Deliberately
+ * simple: the user has to understand them on the Folders screen, and regular expressions in a
+ * user interface end in questions nobody knows the answer to.
  */
 class ExclusionRules(
     userPrefixes: List<String> = emptyList(),
@@ -21,7 +21,7 @@ class ExclusionRules(
     fun isExcluded(canonicalPath: String): Boolean {
         val path = canonicalPath.trimStart('/')
 
-        if (prefixes.any { path == it || path.startsWith("$it/") }) return true
+        if (prefixes.any { covers(it, path) }) return true
 
         val segments = path.split('/')
 
@@ -37,7 +37,7 @@ class ExclusionRules(
         val path = canonicalDirectoryPath.trimStart('/').trimEnd('/')
         if (path.isEmpty()) return false
 
-        if (prefixes.any { path == it || path.startsWith("$it/") }) return true
+        if (prefixes.any { covers(it, path) }) return true
 
         return path.split('/').any { it in EXCLUDED_DIRECTORY_NAMES }
     }
@@ -45,6 +45,13 @@ class ExclusionRules(
     val activePrefixes: List<String> get() = prefixes
 
     companion object {
+
+        /**
+         * Whether an exclusion of [prefix] - a directory or a single file - covers [path]: the
+         * path itself and everything under it, but not a sibling whose name merely begins the
+         * same way.
+         */
+        fun covers(prefix: String, path: String): Boolean = path == prefix || path.startsWith("$prefix/")
 
         /**
          * The default exclusions.
@@ -102,5 +109,8 @@ class ExclusionRules(
          * leave a file on the server that looks complete and is not.
          */
         const val QUIESCENCE_SECONDS = 60L
+
+        /** Whether a file modified at [mtime] is still inside the quiet window at [now], both in seconds. */
+        fun isSettling(mtime: Long, now: Long): Boolean = now - mtime < QUIESCENCE_SECONDS
     }
 }
