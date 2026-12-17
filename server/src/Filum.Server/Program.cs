@@ -47,6 +47,7 @@ builder.Services.AddSingleton<AdminService>();
 
 // Local network advertising. A convenience, not a precondition: when multicast
 // does not get through, the phone still finds the server by its stored addresses (§4.2).
+builder.Services.AddSingleton(MdnsNetwork.System);
 builder.Services.AddSingleton<MdnsAdvertiser>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MdnsAdvertiser>());
 
