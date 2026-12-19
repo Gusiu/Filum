@@ -26,11 +26,11 @@ class RouteBookTest {
     @Test
     fun `a known route takes the kind it is found with`() {
         // Every address from the pairing code used to be stored as LAN, the overlay one too.
-        val meshnet = EndpointEntity("100.126.252.158", 8765, "LAN", lastFailureAt = 2_000)
+        val meshnet = EndpointEntity("100.126.0.1", 8765, "LAN", lastFailureAt = 2_000)
 
         val merged = RouteBook.merge(
             listOf(meshnet),
-            listOf(ServerEndpoint("100.126.252.158", 8765, EndpointKind.OVERLAY)),
+            listOf(ServerEndpoint("100.126.0.1", 8765, EndpointKind.OVERLAY)),
         )
 
         assertEquals(listOf(meshnet.copy(kind = "OVERLAY")), merged)
