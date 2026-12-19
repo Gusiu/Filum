@@ -310,7 +310,7 @@ class ServerEndpointTest {
         assertEquals(EndpointKind.LAN, EndpointKind.of("10.0.0.5"))
         assertEquals(EndpointKind.LAN, EndpointKind.of("172.30.176.1"))
         assertEquals(EndpointKind.LAN, EndpointKind.of("169.254.10.1"))
-        assertEquals(EndpointKind.OVERLAY, EndpointKind.of("100.126.252.158"))
+        assertEquals(EndpointKind.OVERLAY, EndpointKind.of("100.126.0.1"))
         assertEquals(EndpointKind.LAN, EndpointKind.of("fe80::1"))
         assertEquals(EndpointKind.LAN, EndpointKind.of("fd12:3456::1"))
         assertEquals(EndpointKind.OVERLAY, EndpointKind.of("fd7a:115c:a1e0::1"))
@@ -328,8 +328,8 @@ class ServerEndpointTest {
 
     @Test
     fun `classifying keeps the address and port`() {
-        val parsed = ServerEndpoint.parse("100.126.252.158:8765", EndpointKind.MANUAL)!!.classified()
+        val parsed = ServerEndpoint.parse("100.126.0.1:8765", EndpointKind.MANUAL)!!.classified()
 
-        assertEquals(ServerEndpoint("100.126.252.158", 8765, EndpointKind.OVERLAY), parsed)
+        assertEquals(ServerEndpoint("100.126.0.1", 8765, EndpointKind.OVERLAY), parsed)
     }
 }
